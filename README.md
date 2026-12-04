@@ -2,11 +2,11 @@
 
 Grafiche del canale YouTube **Glitch Club** (@GlitchClub-Official).
 
-**Stile attuale (v3): tramonto 3D su città costiera** — sole basso, oceano che riflette, palme in controluce, skyline con finestre accese, logo "Glitch Club" estruso in 3D con faccia a gradiente tramonto e lati cromati.
+**Stile attuale (v4): tramonto fotorealistico in Blender** — render Cycles di una baia al tramonto: oceano simulato, palme, skyline nella foschia, logo "Glitch Club" estruso in 3D con faccia a gradiente giallo-arancio-magenta, bordi cromati e contorno nero.
 
-- `grafiche/` banner 2048x1152 (logo e sottotitolo dentro l'area sicura 1235x338), avatar 800x800 ("GC" 3D), filigrana 150x150
-- `scena-vice/index.html` scena Three.js (`?mode=banner|avatar|intro`) da renderizzare con la skill cinematic-3d-video
-- `scena/` versione precedente (strada/graffiti)
+- `grafiche/` banner 2560x1440 (logo dentro l'area sicura di YouTube), avatar 800x800 ("GC" 3D), filigrana 150x150
+- `scena-blender/gc_blender.py` scena completa (Blender 4.5 LTS): `--mode banner|avatar`, `--intro 1` per l'intro da 4 secondi, `--alpha 1` per il logo su sfondo trasparente
+- `scena-blender/finish_stills.py` rifinitura finale (colore, nitidezza, grana) ed esportazione
+- `scena-vice/`, `scena/` versioni precedenti scartate (Three.js)
 
-Palette logo: #FFE600 → #FF9A00 → #FF3D5A → #E0168F → #7A14B8. Cielo: viola profondo → magenta → arancio all'orizzonte.
-Font: Pricedown (Larabie/Typodermic, licenza desktop gratuita: uso in grafiche e video consentito, condivisione del file NON consentita, quindi il font e i contorni estratti `pricedown_glyphs.json` non sono nel repository), Anton (OFL) per i sottotitoli.
+Font del logo: Pricedown (Typodermic, licenza desktop gratuita: si usa in grafiche e video, il file del font non si ridistribuisce, quindi non e' nel repository: va messo in `fonts/pricedown.ttf` accanto allo script).
