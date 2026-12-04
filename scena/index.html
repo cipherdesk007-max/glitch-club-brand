@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>Glitch Club — brand scene</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; background: #05060d; overflow: hidden; }
+  canvas { display: block; }
+  .title {
+    position: absolute; color: #f4f6ff; pointer-events: none; white-space: nowrap;
+    font-family: "Anton", "Archivo Black", sans-serif; text-transform: uppercase; letter-spacing: .06em; line-height: 1;
+  }
+  .title .sub {
+    display: block; font-family: "Fira Sans", "DejaVu Sans", sans-serif; font-weight: 600;
+    letter-spacing: .42em; color: #cfe9ff; opacity: .9;
+  }
+  .rgb { text-shadow: var(--sx) 0 0 rgba(45,226,255,.95), calc(var(--sx) * -1) 0 0 rgba(255,45,149,.95), 0 0 2.5vh rgba(120,90,255,.55); }
+</style>
+<script type="importmap">
+{ "imports": {
+    "three": "./vendor/three/build/three.module.min.js",
+    "three/addons/": "./vendor/three/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="title" class="title rgb" style="opacity:0">Glitch Club<span class="sub">gameplay · shorts · chaos</span></div>
+
+<script type="module">
+import { THREE, createStage, installTimeline, ease, seg, keys, rng, clamp01, lerp } from './lib/stage.js';
+
+const q = new URLSearchParams(location.search);
+const MODE = q.get('mode') || 'intro';           // intro | avatar | banner
+const W = innerWidth, H = innerHeight, ASPECT = W / H;
+const DURATION = MODE === 'intro' ? 4.5 : 6;
+
+await document.fonts.load('100px Anton');
+await document.fonts.ready;
+
+const stage = createStage({ background: 0x05060d, fov: 35, envIntensity: 0.55, exposure: 1.0,
+  bloom: { strength: 0.75, radius: 0.55, threshold: 0.9 } });
+const { scene, camera } = stage;
+if (!stage.alpha) scene.fog = new THREE.FogExp2(0x05060d, MODE === 'banner' ? 0.035 : 0.04);
+
+const glow = (hex, k) => new THREE.Color(hex).multiplyScalar(k);
+const CYAN = 0x2de2ff, MAG = 0xff2d95, VIOLET = 0x7a5cff;
+
+// ---------------- voxel "GC" logo ----------------
+const G = ['.###.', '#...#', '#....', '#.###', '#...#', '#...#', '.###.'];
+const C = ['.###.', '#...#', '#....', '#....', '#....', '#...#', '.###.'];
+const PITCH = 0.32, SIZE = 0.285;
+const cells = [];
+[[G, 0], [C, 6]].forEach(([grid, ox]) => grid.forEach((row, r) => [...row].forEach((ch, c) => {
+  if (ch === '#') cells.push({ x: (ox + c - 5) * PITCH, y: (3 - r) * PITCH, row: r, col: ox + c });
+})));
+const NC = cells.length;
+const rand = rng(21);
+cells.forEach((cl) => {
+  cl.from = new THREE.Vector3((rand() - 0.5) * 16, (rand() - 0.5) * 10, -6 - rand() * 10);
+  cl.spin = new THREE.Vector3(rand() * 6, rand() * 6, rand() * 6);
+  cl.delay = cl.col * 0.045 + rand() * 0.15;
+  cl.hot = rand() < 0.16 ? (rand() < 0.5 ? CYAN : MAG) : null; // a few cubes glow
+});
+
+const logo = new THREE.Group();
+scene.add(logo);
+const boxGeo = new THREE.BoxGeometry(SIZE, SIZE, SIZE * 1.25);
+const chrome = new THREE.MeshPhysicalMaterial({ color: 0xb8c2e6, metalness: 1, roughness: 0.2, clearcoat: 1, clearcoatRoughness: 0.15 });
+const solid = new THREE.InstancedMesh(boxGeo, chrome, NC);
+solid.castShadow = true;
+logo.add(solid);
+// glowing cubes on top of their chrome twin
+const hotIdx = cells.map((c, i) => (c.hot ? i : -1)).filter((i) => i >= 0);
+const hotMeshes = [CYAN, MAG].map((col) => {
+  const ids = hotIdx.filter((i) => cells[i].hot === col);
+  const m = new THREE.InstancedMesh(new THREE.BoxGeometry(SIZE * 1.02, SIZE * 1.02, SIZE * 1.27),
+    new THREE.MeshBasicMaterial({ color: glow(col, col === MAG ? 5 : 3) }), ids.length);
+  m.userData.ids = ids;
+  logo.add(m);
+  return m;
+});
+// chromatic ghosts (RGB split) behind the logo
+const ghosts = [CYAN, MAG].map((col, k) => {
+  const m = new THREE.InstancedMesh(new THREE.BoxGeometry(SIZE, SIZE, SIZE * 0.2),
+    new THREE.MeshBasicMaterial({ color: glow(col, k ? 2.6 : 1.6), transparent: true, opacity: 0.55,
+      blending: THREE.AdditiveBlending, depthWrite: false }), NC);
+  m.position.z = -0.32;
+  logo.add(m);
+  return m;
+});
+
+// ---------------- rings (avatar / intro) ----------------
+const rings = [];
+if (MODE !== 'banner') {
+  [[2.55, CYAN, 2.4], [2.78, MAG, 4.5]].forEach(([r, col, k]) => {
+    const m = new THREE.Mesh(new THREE.TorusGeometry(r, 0.018, 16, 256), new THREE.MeshBasicMaterial({ color: glow(col, k) }));
+    m.position.z = -0.6;
+    scene.add(m);
+    rings.push(m);
+  });
+}
+
+// ---------------- floor / grid ----------------
+const floorY = -2.1;
+if (MODE !== 'avatar') {
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(200, 200),
+    new THREE.MeshStandardMaterial({ color: 0x070914, metalness: 0.8, roughness: 0.3 }));
+  floor.rotation.x = -Math.PI / 2; floor.position.y = floorY; floor.receiveShadow = true;
+  scene.add(floor);
+  const grid = new THREE.GridHelper(200, 160, glow(VIOLET, 1.4), glow(0x2a3cff, 0.9));
+  grid.position.y = floorY + 0.002;
+  grid.material.transparent = true; grid.material.opacity = 0.55;
+  scene.add(grid);
+}
+
+// ---------------- floating debris cubes ----------------
+const DEB = MODE === 'banner' ? 70 : 34;
+const debris = [];
+const debRand = rng(5);
+const debMat = [chrome, new THREE.MeshBasicMaterial({ color: glow(CYAN, 2.6) }), new THREE.MeshBasicMaterial({ color: glow(MAG, 4.5) })];
+for (let i = 0; i < DEB; i++) {
+  const pick = debRand() < 0.55 ? 0 : debRand() < 0.5 ? 1 : 2;
+  const s = 0.08 + debRand() * (pick ? 0.12 : 0.3);
+  const m = new THREE.Mesh(new THREE.BoxGeometry(s, s, s), debMat[pick]);
+  let x, y, z;
+  if (MODE === 'banner') {         // keep the centre band clear for the title
+    const side = debRand() < 0.5 ? -1 : 1;
+    x = side * (5.5 + debRand() * 14); y = floorY + 0.6 + debRand() * 6; z = -debRand() * 22;
+  } else {
+    const a = debRand() * Math.PI * 2, r = 3.6 + debRand() * 6;
+    x = Math.cos(a) * r; y = (debRand() - 0.45) * 6; z = -2 - debRand() * 8;
+  }
+  m.position.set(x, y, z);
+  m.userData = { base: m.position.clone(), ph: debRand() * 6.28, sp: 0.3 + debRand() * 0.6 };
+  m.castShadow = pick === 0;
+  scene.add(m); debris.push(m);
+}
+
+// ---------------- particles ----------------
+const PN = 1200, pos = new Float32Array(PN * 3), pr = rng(9);
+for (let i = 0; i < PN; i++) pos.set([(pr() - 0.5) * 40, floorY + pr() * 10, -pr() * 30 + 4], i * 3);
+const dot = document.createElement('canvas'); dot.width = dot.height = 64;
+const dg = dot.getContext('2d'), gr = dg.createRadialGradient(32, 32, 0, 32, 32, 32);
+gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.35, 'rgba(255,255,255,.4)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+dg.fillStyle = gr; dg.fillRect(0, 0, 64, 64);
+const pGeo = new THREE.BufferGeometry(); pGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+const dust = new THREE.Points(pGeo, new THREE.PointsMaterial({ size: 0.05, map: new THREE.CanvasTexture(dot), color: 0xbfd8ff,
+  transparent: true, opacity: 0.7, depthWrite: false, blending: THREE.AdditiveBlending }));
+scene.add(dust);
+
+// ---------------- lights ----------------
+const key = new THREE.DirectionalLight(0xffffff, 1.8);
+key.position.set(3, 7, 6); key.castShadow = true; key.shadow.mapSize.set(2048, 2048);
+Object.assign(key.shadow.camera, { left: -8, right: 8, top: 8, bottom: -8, near: 0.5, far: 30 });
+key.shadow.bias = -0.0004;
+scene.add(key);
+const rimA = new THREE.PointLight(CYAN, 90, 0, 2), rimB = new THREE.PointLight(MAG, 110, 0, 2);
+scene.add(rimA, rimB);
+
+// ---------------- camera & layout per mode ----------------
+const titleEl = document.getElementById('title');
+const vFov = THREE.MathUtils.degToRad(camera.fov);
+const fitDist = (worldH, frac) => worldH / frac / (2 * Math.tan(vFov / 2));   // distance so worldH fills frac of frame height
+const LOGO_W = 11 * PITCH, LOGO_H = 7 * PITCH;
+let camPath, lookAt = new THREE.Vector3(0, 0, 0);
+
+if (MODE === 'avatar') {
+  const d = fitDist(LOGO_H, 0.36);
+  camPath = [[0, [0.55, 0.35, d]], [DURATION, [0.55, 0.35, d]]];
+  stage.renderer.toneMappingExposure = 1.0;
+} else if (MODE === 'banner') {
+  // logo at the left of YouTube's 1235x338 safe area, title to its right
+  logo.position.set(0, 0, 0);
+  camPath = [[0, [0, 0.35, 15]], [DURATION, [0, 0.35, 15]]];
+  titleEl.style.fontSize = (H * 0.135) + 'px';
+  titleEl.querySelector('.sub').style.fontSize = (H * 0.026) + 'px';
+  titleEl.querySelector('.sub').style.marginTop = (H * 0.022) + 'px';
+  titleEl.style.setProperty('--sx', (H * 0.004) + 'px');
+} else { // intro
+  const vertical = ASPECT < 1;
+  const dFit = vertical ? fitDist(LOGO_W / ASPECT, 0.62) : fitDist(LOGO_H, 0.36);
+  camPath = [[0, [0, 0.2, dFit * 1.35]], [2.2, [0.9, 0.35, dFit * 1.02]], [DURATION, [-0.6, 0.45, dFit * 0.98]]];
+  const fs = vertical ? W * 0.13 : H * 0.1;
+  titleEl.style.fontSize = fs + 'px';
+  titleEl.querySelector('.sub').style.fontSize = (fs * 0.2) + 'px';
+  titleEl.querySelector('.sub').style.marginTop = (fs * 0.16) + 'px';
+  titleEl.style.setProperty('--sx', (fs * 0.035) + 'px');
+}
+
+// place the banner logo: NDC point at a fixed distance in front of the camera
+function placeOnScreen(obj, px, py, dist) {
+  camera.updateMatrixWorld();
+  const p = new THREE.Vector3((px / W) * 2 - 1, -(py / H) * 2 + 1, 0.5).unproject(camera);
+  const dir = p.sub(camera.position).normalize();
+  obj.position.copy(camera.position).addScaledVector(dir, dist);
+}
+
+const m4 = new THREE.Matrix4(), qt = new THREE.Quaternion(), v3 = new THREE.Vector3(), sc = new THREE.Vector3(1, 1, 1);
+const e = new THREE.Euler();
+
+function glitchAmount(t) {
+  if (MODE === 'avatar') return 0.55;
+  if (MODE === 'banner') return 0.5;
+  const b1 = seg(t, 1.55, 0.08, ease.linear) * (1 - seg(t, 1.75, 0.08, ease.linear));
+  const b2 = seg(t, 2.9, 0.05, ease.linear) * (1 - seg(t, 3.02, 0.06, ease.linear));
+  return 0.25 + 1.6 * b1 + 1.1 * b2;
+}
+// horizontal slice offsets per row, a deterministic function of time
+function sliceOffset(row, t, g) {
+  if (g < 0.7) return 0;              // slices only during the intro glitch bursts
+  const k = Math.floor(t * 14);
+  const r = rng(row * 131 + k * 7)();
+  return r < 0.32 ? (r - 0.16) * 2.2 * g : 0;
+}
+
+function update(t) {
+  const [cx, cy, cz] = keys(camPath, t, ease.inOutSine);
+  camera.position.set(cx, cy, cz);
+  camera.lookAt(lookAt);
+
+  if (MODE === 'banner') {
+    // safe area: x 406..1641, y 407..745 on 2048x1152 (scaled to current size)
+    const sx = W / 2048, sy = H / 1152;
+    const logoHpx = 300 * sy;
+    const dist = fitDist(LOGO_H, logoHpx / H);
+    placeOnScreen(logo, (452 + 0.5 * (LOGO_W / LOGO_H) * 300) * sx, 576 * sy, dist);
+    logo.lookAt(camera.position);
+    logo.rotateY(-0.22);
+    titleEl.style.left = (955 * sx) + 'px';
+    titleEl.style.top = (576 * sy) + 'px';
+    titleEl.style.transform = 'translateY(-50%)';
+    titleEl.style.opacity = '1';
+    // keep the title inside the safe area (right edge 1641 px on 2048): scale title and subtitle together
+    const maxRight = 1620 * sx, left = 955 * sx;
+    titleEl.style.fontSize = (H * 0.135) + 'px';
+    const sub = titleEl.querySelector('.sub');
+    sub.style.fontSize = (H * 0.026) + 'px'; sub.style.marginTop = (H * 0.022) + 'px';
+    const wNow = titleEl.getBoundingClientRect().width;
+    if (left + wNow > maxRight) {
+      const k = (maxRight - left) / wNow;
+      titleEl.style.fontSize = (H * 0.135 * k) + 'px';
+      sub.style.fontSize = (H * 0.026 * k) + 'px'; sub.style.marginTop = (H * 0.022 * k) + 'px';
+    }
+  } else {
+    logo.rotation.set(0, MODE === 'avatar' ? -0.18 : Math.sin(t * 0.9) * 0.12 - 0.08, 0);
+  }
+
+  const g = glitchAmount(t);
+  const asm = (cl) => (MODE === 'intro' ? seg(t, 0.15 + cl.delay, 1.1, ease.outExpo) : 1);
+
+  cells.forEach((cl, i) => {
+    const a = asm(cl);
+    const off = sliceOffset(cl.row, t, g);
+    v3.set(lerp(cl.from.x, cl.x + off * 0.25, a), lerp(cl.from.y, cl.y, a), lerp(cl.from.z, 0, a));
+    e.set(cl.spin.x * (1 - a), cl.spin.y * (1 - a), cl.spin.z * (1 - a));
+    qt.setFromEuler(e);
+    m4.compose(v3, qt, sc.setScalar(Math.max(0.001, a)));
+    solid.setMatrixAt(i, m4);
+    // ghosts: shifted copies left/right, stronger when glitching
+    ghosts.forEach((gm, k) => {
+      const dir = k ? 1 : -1;
+      const v = v3.clone(); v.x += dir * (0.05 + 0.09 * g) + off * 0.4 * dir;
+      m4.compose(v, qt, sc.setScalar(Math.max(0.001, a)));
+      gm.setMatrixAt(i, m4);
+    });
+  });
+  hotMeshes.forEach((hm) => {
+    hm.userData.ids.forEach((id, j) => { solid.getMatrixAt(id, m4); hm.setMatrixAt(j, m4); });
+    hm.instanceMatrix.needsUpdate = true;
+  });
+  solid.instanceMatrix.needsUpdate = true;
+  ghosts.forEach((gm) => { gm.instanceMatrix.needsUpdate = true; gm.material.opacity = 0.35 + 0.35 * Math.min(1, g); });
+
+  rings.forEach((r, i) => {
+    r.rotation.z = t * (i ? -0.3 : 0.22);
+    const s = MODE === 'intro' ? seg(t, 1.0 + i * 0.2, 1.0, ease.outExpo) : 1;
+    r.scale.setScalar(Math.max(0.001, s));
+    r.position.x = (i ? 1 : -1) * 0.04 * g;
+  });
+
+  debris.forEach((m) => {
+    const u = m.userData;
+    m.position.y = u.base.y + Math.sin(t * u.sp + u.ph) * 0.25;
+    m.rotation.set(t * u.sp + u.ph, t * u.sp * 0.7, 0);
+  });
+  dust.rotation.y = t * 0.02;
+
+  rimA.position.set(Math.cos(t * 0.7) * 5 - 2, 2.2, Math.sin(t * 0.7) * 3 + 2);
+  rimB.position.set(Math.cos(t * 0.7 + Math.PI) * 5 + 2, 1.6, Math.sin(t * 0.7 + Math.PI) * 3 + 2);
+
+  if (MODE === 'intro') {
+    const a = seg(t, 1.9, 0.6, ease.outCubic), b = 1 - seg(t, 4.0, 0.45, ease.inOutSine);
+    const vertical = ASPECT < 1;
+    titleEl.style.left = '50%';
+    titleEl.style.textAlign = 'center';
+    titleEl.style.top = vertical ? '71%' : '80%';
+    const jx = g > 0.8 ? (rng(Math.floor(t * 30))() - 0.5) * 0.03 * W : 0;
+    titleEl.style.transform = `translate(calc(-50% + ${jx}px), ${(1 - a) * 3}vh)`;
+    titleEl.style.opacity = String(clamp01(a * b));
+    stage.renderer.toneMappingExposure = (0.15 + 0.85 * seg(t, 0, 0.6, ease.outCubic)) * (0.25 + 0.75 * b);
+  } else if (MODE === 'avatar') {
+    titleEl.style.display = 'none';
+  }
+}
+
+installTimeline({ duration: DURATION, update, render: stage.render });
+</script>
+</body>
+</html>
