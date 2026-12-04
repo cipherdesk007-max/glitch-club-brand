@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>Glitch Club — Vice sunset 3D</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; background: #12071f; overflow: hidden; }
+  canvas { display: block; }
+  #sub {
+    position: absolute; left: 50%; transform: translateX(-50%); white-space: nowrap; pointer-events: none;
+    font-family: "Anton", sans-serif; color: #fff; letter-spacing: .32em; text-transform: uppercase;
+    background: #0b0610; padding: .38em .55em .38em .9em; border-radius: .12em;
+    box-shadow: 0 .18em 0 rgba(0,0,0,.35);
+  }
+  #sub b { color: #ffd34d; font-weight: 400; padding: 0 .35em; }
+</style>
+<script type="importmap">
+{ "imports": {
+    "three": "./vendor/three/build/three.module.min.js",
+    "three/addons/": "./vendor/three/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="sub" style="opacity:0">Gameplay<b>•</b>Shorts<b>•</b>Chaos</div>
+<script type="module">
+import { THREE, createStage, installTimeline, ease, seg, keys, rng, clamp01, lerp } from './lib/stage.js';
+
+const q = new URLSearchParams(location.search);
+const MODE = q.get('mode') || 'banner';          // banner | avatar | intro
+const W = innerWidth, H = innerHeight, ASPECT = W / H;
+const DURATION = MODE === 'intro' ? 5.5 : 6;
+await document.fonts.load('100px Anton'); await document.fonts.ready;
+const GLYPHS = await (await fetch('./pricedown_glyphs.json')).json();
+
+const stage = createStage({ background: 0x12071f, fov: 32, envIntensity: 1.0, exposure: 0.9,
+  bloom: { strength: 0.6, radius: 0.7, threshold: 1.15 } });
+const { scene, camera, renderer } = stage;
+camera.far = 2000; camera.updateProjectionMatrix();
+const glow = (hex, k) => new THREE.Color(hex).multiplyScalar(k);
+
+// ================= SKY (gradient + sun + cloud streaks) =================
+const SUN_DIR = new THREE.Vector3(0.42, 0.045, -1).normalize();
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false,
+  uniforms: { sunDir: { value: SUN_DIR }, t: { value: 0 } },
+  vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+  fragmentShader: `
+    uniform vec3 sunDir; uniform float t; varying vec3 vDir;
+    float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
+    float noise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
+      return mix(mix(hash(i),hash(i+vec2(1,0)),f.x), mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x), f.y); }
+    float fbm(vec2 p){ float v=0., a=.5; for(int i=0;i<5;i++){ v+=a*noise(p); p*=2.1; a*=.5; } return v; }
+    void main(){
+      vec3 d = normalize(vDir); float h = d.y;
+      vec3 top = vec3(0.03,0.015,0.10), upper = vec3(0.16,0.04,0.24), mid = vec3(0.55,0.10,0.26), low = vec3(0.95,0.32,0.14), hor = vec3(1.25,0.62,0.25);
+      vec3 c = h > 0.32 ? mix(upper, top, smoothstep(0.32, 0.8, h))
+             : h > 0.14 ? mix(mid, upper, smoothstep(0.14, 0.32, h))
+             : h > 0.04 ? mix(low, mid, smoothstep(0.04, 0.14, h))
+             : mix(hor, low, smoothstep(-0.01, 0.04, h));
+      float sd = max(dot(d, sunDir), 0.0);
+      c += vec3(2.0,0.95,0.4) * pow(sd, 30.0) * 0.6 + vec3(1.0,0.32,0.2) * pow(sd, 9.0) * 0.22;
+      float disc = smoothstep(0.99935, 0.99955, sd);
+      c = mix(c, vec3(7.0,4.6,2.2), disc);
+      // horizontal cloud streaks lit from below
+      vec2 uv = vec2(atan(d.x, -d.z) * 2.6, h * 22.0);
+      float cl = smoothstep(0.55, 0.85, fbm(vec2(uv.x * 0.6 + t * 0.01, uv.y)));
+      float band = smoothstep(0.03, 0.09, h) * (1.0 - smoothstep(0.2, 0.36, h));
+      vec3 cloudCol = mix(vec3(0.28,0.06,0.2), vec3(1.4,0.55,0.3), pow(sd, 3.0));
+      c = mix(c, cloudCol, cl * band * 0.8 * (1.0 - disc));
+      if (h < 0.0) c = mix(hor, vec3(0.08,0.03,0.07), smoothstep(0.0, -0.08, h));
+      gl_FragColor = vec4(c, 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`,
+});
+const sky = new THREE.Mesh(new THREE.SphereGeometry(900, 64, 32), skyMat);
+scene.add(sky);
+// environment from the sky so chrome and water reflect the sunset
+const envScene = new THREE.Scene();
+const envSky = new THREE.Mesh(new THREE.SphereGeometry(900, 64, 32), skyMat.clone());
+envSky.material.fragmentShader = skyMat.fragmentShader.replace('#include <tonemapping_fragment>', '').replace('#include <colorspace_fragment>', '');
+envScene.add(envSky);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(envScene, 0.0, 1, 1000).texture;
+scene.environmentIntensity = 0.7;
+scene.fog = new THREE.Fog(0x4a1838, 500, 1500);
+
+// ================= OCEAN =================
+const nC = document.createElement('canvas'); nC.width = nC.height = 512;
+const nx = nC.getContext('2d'); const rn = rng(4);
+nx.fillStyle = 'rgb(128,128,255)'; nx.fillRect(0, 0, 512, 512);
+for (let i = 0; i < 2600; i++) {   // little horizontal ripples → normal map
+  const x = rn() * 512, y = rn() * 512, w = 8 + rn() * 40, hgt = 1 + rn() * 3;
+  nx.fillStyle = `rgba(128,${rn() < 0.5 ? 90 : 170},255,0.55)`; nx.fillRect(x, y, w, hgt);
+}
+const nTex = new THREE.CanvasTexture(nC); nTex.wrapS = nTex.wrapT = THREE.RepeatWrapping; nTex.repeat.set(60, 160);
+const ocean = new THREE.Mesh(new THREE.PlaneGeometry(2000, 2000), new THREE.MeshPhysicalMaterial({
+  color: 0x040714, metalness: 0.0, roughness: 0.16, normalMap: nTex, normalScale: new THREE.Vector2(0.45, 1.1),
+  envMapIntensity: 0.6, clearcoat: 0.6 }));
+ocean.rotation.x = -Math.PI / 2; ocean.position.y = 0;
+scene.add(ocean);
+// sun glitter path on the water
+const GL = 1400, gpos = new Float32Array(GL * 3), gseed = [], rg = rng(8);
+for (let i = 0; i < GL; i++) { const z = -10 - Math.pow(rg(), 1.6) * 640; gseed.push([z, (rg() - 0.5), rg() * 6.28, rg()]); }
+const gGeo = new THREE.BufferGeometry(); gGeo.setAttribute('position', new THREE.BufferAttribute(gpos, 3));
+const dot = document.createElement('canvas'); dot.width = 64; dot.height = 64;
+const dg = dot.getContext('2d'); const gg = dg.createRadialGradient(32, 32, 0, 32, 32, 32);
+gg.addColorStop(0, 'rgba(255,255,255,1)'); gg.addColorStop(0.25, 'rgba(255,255,255,.5)'); gg.addColorStop(1, 'rgba(255,255,255,0)'); dg.fillStyle = gg; dg.fillRect(0, 0, 64, 64);
+const glitter = new THREE.Points(gGeo, new THREE.PointsMaterial({ map: new THREE.CanvasTexture(dot), color: glow(0xffc070, 3.2),
+  size: 0.55, sizeAttenuation: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+scene.add(glitter);
+
+// ================= SKYLINE on the far shore =================
+const winC = document.createElement('canvas'); winC.width = 64; winC.height = 256;
+const wx = winC.getContext('2d'); const rw = rng(12);
+wx.fillStyle = '#000'; wx.fillRect(0, 0, 64, 256);
+for (let y = 4; y < 256; y += 8) for (let x = 3; x < 64; x += 7) if (rw() < 0.22) {
+  wx.fillStyle = rw() < 0.8 ? '#ffcf8a' : (rw() < 0.5 ? '#7fe8ff' : '#ff7ac0'); wx.fillRect(x, y, 4, 4); }
+const winTex = new THREE.CanvasTexture(winC); winTex.wrapS = winTex.wrapT = THREE.RepeatWrapping; winTex.colorSpace = THREE.SRGBColorSpace;
+const skyline = new THREE.Group(); scene.add(skyline);
+const rb = rng(21);
+for (let i = 0; i < 70; i++) {
+  const x = -260 + i * 6.2 + (rb() - 0.5) * 4;
+  const centre = Math.exp(-Math.pow((x - 40) / 140, 2));
+  const h = 4 + rb() * 9 + centre * (10 + rb() * 26);
+  const w = 3 + rb() * 4, d = 4 + rb() * 5;
+  const tex = winTex.clone(); tex.needsUpdate = true; tex.repeat.set(w / 7, h / 22); tex.offset.set(rb(), rb());
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({
+    color: 0x1a0d26, roughness: 0.6, metalness: 0.3, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.9 }));
+  m.position.set(x, h / 2 - 0.5, -520 - rb() * 30);
+  skyline.add(m);
+  if (h > 26) {  // aircraft warning light
+    const l = new THREE.Mesh(new THREE.SphereGeometry(0.6, 8, 8), new THREE.MeshBasicMaterial({ color: glow(0xff2020, 6) }));
+    l.position.set(x, h + 0.5, m.position.z); skyline.add(l);
+  }
+}
+
+// ================= PALMS (silhouettes framing the shot) =================
+function palm(seed, height, lean) {
+  const r = rng(seed), g = new THREE.Group();
+  const dark = new THREE.MeshStandardMaterial({ color: 0x14071a, roughness: 0.8, metalness: 0.1 });
+  const pts = []; for (let i = 0; i <= 8; i++) { const u = i / 8; pts.push(new THREE.Vector3(lean * u * u * height * 0.35, u * height, 0)); }
+  const curve = new THREE.CatmullRomCurve3(pts);
+  const trunk = new THREE.Mesh(new THREE.TubeGeometry(curve, 40, height * 0.03, 12), dark);
+  g.add(trunk);
+  const top = curve.getPoint(1);
+  const fronds = new THREE.Group(); fronds.position.copy(top); g.add(fronds);
+  const N = 14;
+  for (let k = 0; k < N; k++) {
+    const len = height * (0.38 + r() * 0.14), segs = 14, pos = [], idx = [];
+    for (let s = 0; s <= segs; s++) {
+      const u = s / segs, width = Math.sin(Math.PI * Math.min(1, u * 1.1)) * height * 0.1 * (1 - u * 0.55);
+      const droop = -Math.pow(u, 1.8) * len * (0.55 + r() * 0.2), x = u * len;
+      const saw = (s % 2 ? 1.12 : 0.88);            // serrated leaf edge
+      pos.push(x, droop + u * len * 0.18, -width * saw, x, droop + u * len * 0.18, width * saw, x, droop + u * len * 0.18 + width * 0.2, 0);
+    }
+    for (let s = 0; s < segs; s++) { const a = s * 3; idx.push(a, a + 3, a + 2, a + 2, a + 3, a + 5, a + 1, a + 2, a + 4, a + 4, a + 2, a + 5); }
+    const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setIndex(idx);
+    geo.computeVertexNormals();
+    const f = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0x10061a, roughness: 0.9, side: THREE.DoubleSide }));
+    f.rotation.y = (k / N) * Math.PI * 2 + r() * 0.3; f.rotation.z = (r() - 0.3) * 0.5;
+    f.userData.base = f.rotation.z; f.userData.ph = r() * 6;
+    fronds.add(f);
+  }
+  g.userData.fronds = fronds;
+  return g;
+}
+const palms = [];
+function addPalm(seed, h, lean, x, z, ry) { const p = palm(seed, h, lean); p.position.set(x, -0.2, z); p.rotation.y = ry; scene.add(p); palms.push(p); return p; }
+
+// ================= 3D LOGO (Pricedown extruded) =================
+function glyphShapes(ch) {
+  const g = GLYPHS.glyphs[ch]; const s = 1 / GLYPHS.upm; const path = new THREE.ShapePath();
+  for (const c of g.cmds) {
+    if (c[0] === 'M') path.moveTo(c[1] * s, c[2] * s);
+    else if (c[0] === 'L') path.lineTo(c[1] * s, c[2] * s);
+    else if (c[0] === 'Q') path.quadraticCurveTo(c[1] * s, c[2] * s, c[3] * s, c[4] * s);
+    else if (c[0] === 'C') path.bezierCurveTo(c[1] * s, c[2] * s, c[3] * s, c[4] * s, c[5] * s, c[6] * s);
+  }
+  return path.toShapes(false);
+}
+// sunset gradient for the letter faces
+const gC = document.createElement('canvas'); gC.width = 8; gC.height = 512;
+const gx = gC.getContext('2d'); const grd = gx.createLinearGradient(0, 0, 0, 512);
+grd.addColorStop(0.0, '#ffe600'); grd.addColorStop(0.28, '#ff9a00'); grd.addColorStop(0.55, '#ff3d5a'); grd.addColorStop(0.8, '#e0168f'); grd.addColorStop(1, '#7a14b8');
+gx.fillStyle = grd; gx.fillRect(0, 0, 8, 512);
+const faceTex = new THREE.CanvasTexture(gC); faceTex.colorSpace = THREE.SRGBColorSpace;
+const CAP_H = 0.64;                                     // cap height in font units (Pricedown)
+faceTex.repeat.set(1, 1 / CAP_H); faceTex.offset.set(0, 0);
+const faceMat = new THREE.MeshPhysicalMaterial({ map: faceTex, roughness: 0.5, metalness: 0.0, clearcoat: 0.35, clearcoatRoughness: 0.3,
+  envMapIntensity: 0.1, emissive: 0xffffff, emissiveMap: faceTex, emissiveIntensity: 0.62 });
+const sideMat = new THREE.MeshPhysicalMaterial({ color: 0xd9cfe6, metalness: 1, roughness: 0.18, clearcoat: 1, envMapIntensity: 1.1 });
+const rimMat = new THREE.MeshBasicMaterial({ color: 0x0a0410, side: THREE.BackSide });
+
+function buildText(text, { depth = 0.16 } = {}) {
+  const group = new THREE.Group(); const letters = []; let x = 0;
+  for (const ch of text) {
+    const g = GLYPHS.glyphs[ch]; if (!g) continue;
+    if (ch !== ' ') {
+      const geo = new THREE.ExtrudeGeometry(glyphShapes(ch), { depth, bevelEnabled: true, bevelThickness: 0.018, bevelSize: 0.012, bevelSegments: 3, curveSegments: 10 });
+      geo.computeBoundingBox(); const bb = geo.boundingBox; const cx = (bb.min.x + bb.max.x) / 2, cy = (bb.min.y + bb.max.y) / 2;
+      geo.translate(-cx, -cy, 0);
+      const holder = new THREE.Group(); holder.position.set(x + cx, cy, 0);
+      const mesh = new THREE.Mesh(geo, [faceMat, sideMat]); mesh.castShadow = true;
+      // fix face UVs: v from world y so the gradient spans the whole line height
+      const uv = geo.attributes.uv, p = geo.attributes.position;
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, 0.5, (p.getY(i) + cy) );
+      // ink outline (inverted hull, slightly bigger and pushed back)
+      const sx = (bb.max.x - bb.min.x), sy = (bb.max.y - bb.min.y);
+      const hull = new THREE.Mesh(geo, rimMat); hull.scale.set(1 + 0.07 / sx, 1 + 0.07 / sy, 1.25); hull.position.z = -0.03;
+      holder.add(hull, mesh); group.add(holder); letters.push(holder);
+    }
+    x += g.adv / GLYPHS.upm;
+  }
+  const width = x; group.children.forEach((c) => { c.position.x -= width / 2; });
+  group.userData = { width, letters };
+  return group;
+}
+const TEXT = MODE === 'avatar' ? 'GC' : 'Glitch Club';
+const logo = buildText(TEXT, { depth: MODE === 'avatar' ? 0.22 : 0.16 });
+scene.add(logo);
+
+// key + rim lights for the logo
+const key = new THREE.DirectionalLight(0xffd8b8, 1.3); key.position.set(-3, 4, 6); scene.add(key);
+const rimL = new THREE.PointLight(0xff3d9a, 25, 0, 2), rimR = new THREE.PointLight(0x2de2ff, 22, 0, 2);
+scene.add(rimL, rimR);
+scene.add(new THREE.HemisphereLight(0xff9a7a, 0x1a0820, 0.35));
+
+// ================= layout per mode =================
+const subEl = document.getElementById('sub');
+const vFov = THREE.MathUtils.degToRad(camera.fov);
+let camPath, lookPath, logoPos, logoScale;
+const LOGO_W = logo.userData.width;
+// logo sits at distance D in front of the camera, sky + sun behind it
+if (MODE === 'banner') {
+  const D = 9, frameW = 2 * D * Math.tan(vFov / 2) * ASPECT;
+  logoScale = (frameW * (1020 / 2048)) / LOGO_W;          // logo ≈1020 px wide (safe area 1235)
+  logoPos = new THREE.Vector3(0, 3.2 + 0.35, -D + 0);
+  camPath = [[0, [0, 3.2, 0]], [DURATION, [0, 3.2, 0]]];
+  lookPath = [[0, [0, 3.2 + 0.36, -D]], [DURATION, [0, 3.2 + 0.36, -D]]];
+  addPalm(3, 8.5, 1.2, -9.6, -21, 0.3); addPalm(5, 7, -0.7, -12.8, -25, 1.2);
+  addPalm(7, 9, -1.3, 9.4, -22, -0.4); addPalm(9, 6.5, 0.9, 12.6, -27, 2.0);
+} else if (MODE === 'avatar') {
+  const D = 6; const frameW = 2 * D * Math.tan(vFov / 2);
+  logoScale = (frameW * 0.56) / LOGO_W;
+  logoPos = new THREE.Vector3(0, 2.75 - 0.31 * logoScale, -D);
+  camPath = [[0, [0, 2.4, 0]], [DURATION, [0, 2.4, 0]]];
+  lookPath = [[0, [0, 2.75, -D]], [DURATION, [0, 2.75, -D]]];
+  addPalm(3, 7, 1.0, -4.6, -9, 0.3); addPalm(7, 7.5, -1.1, 4.8, -10, -0.4);
+} else {
+  const vertical = ASPECT < 1;
+  const D = 9, frameW = 2 * D * Math.tan(vFov / 2) * ASPECT;
+  logoScale = (frameW * (vertical ? 0.86 : 0.56)) / LOGO_W;
+  logoPos = new THREE.Vector3(0, 3.4, -D);
+  camPath = [[0, [0, 1.2, 26]], [2.2, [0, 2.4, 6]], [DURATION, [0, 3.1, 0.6]]];
+  lookPath = [[0, [0, 4.5, -D]], [DURATION, [0, 3.35, -D]]];
+  addPalm(3, 11, 1.0, -8.5, -12, 0.3); addPalm(5, 9, -0.8, -11.5, -6, 1.2);
+  addPalm(7, 12, -1.1, 8.8, -13, -0.4); addPalm(9, 8.5, 0.9, 12, -4, 2.0);
+}
+logo.position.copy(logoPos); logo.scale.setScalar(logoScale);
+const lw = LOGO_W * logoScale;
+rimL.position.set(logoPos.x - lw * 0.6, logoPos.y + 1.2, logoPos.z + 1.6);
+rimR.position.set(logoPos.x + lw * 0.6, logoPos.y - 0.6, logoPos.z + 1.4);
+key.target.position.copy(logoPos); scene.add(key.target);
+if (MODE === 'avatar') { key.intensity = 0.75; rimL.intensity = 14; }
+
+function update(t) {
+  skyMat.uniforms.t.value = t;
+  const [cx, cy, cz] = keys(camPath, t, ease.inOutCubic);
+  camera.position.set(cx, cy, cz);
+  camera.lookAt(...keys(lookPath, t, ease.inOutCubic));
+
+  // logo: gentle float; in the intro each letter slams in
+  logo.userData.letters.forEach((L, i) => {
+    let a = 1;
+    if (MODE === 'intro') a = seg(t, 1.5 + i * 0.07, 0.55, ease.outBack);
+    L.scale.setScalar(Math.max(0.0001, a));
+    L.rotation.y = (1 - Math.min(1, a)) * 1.4;
+  });
+  logo.rotation.y = MODE === 'avatar' ? -0.22 : MODE === 'banner' ? -0.16 : Math.sin(t * 0.6) * 0.05 - 0.1;
+  logo.rotation.x = -0.07;
+  logo.position.y = logoPos.y + Math.sin(t * 1.1) * 0.03;
+
+  // glitter on the water, between the sun and the camera
+  for (let i = 0; i < GL; i++) {
+    const [z, sx, ph, s] = gseed[i];
+    const spread = 0.3 + (-z) * 0.045;
+    const on = Math.max(0, Math.sin(t * (3 + s * 4) + ph));
+    const cxs = camera.position.x + (SUN_DIR.x / -SUN_DIR.z) * (-z);
+    gpos.set([cxs + sx * spread * 2, on > 0.35 ? 0.05 : -5, z + camera.position.z], i * 3);
+  }
+  gGeo.attributes.position.needsUpdate = true;
+
+  palms.forEach((p, k) => p.userData.fronds.children.forEach((f) => { f.rotation.z = f.userData.base + Math.sin(t * 1.3 + f.userData.ph + k) * 0.04; }));
+
+  // subtitle under the logo
+  const v = logoPos.clone(); v.y -= 0.37 * logoScale; v.project(camera);
+  subEl.style.top = ((1 - v.y) / 2 * H) + 'px';
+  const fs = MODE === 'banner' ? H * 0.026 : MODE === 'intro' ? (ASPECT < 1 ? W * 0.045 : H * 0.04) : 0;
+  subEl.style.fontSize = fs + 'px';
+  subEl.style.opacity = MODE === 'avatar' ? '0' : MODE === 'intro' ? String(seg(t, 2.6, 0.6, ease.outCubic)) : '1';
+
+  renderer.toneMappingExposure = MODE === 'intro' ? (0.25 + 0.75 * seg(t, 0, 0.8, ease.outCubic)) * (1 - 0.85 * seg(t, DURATION - 0.5, 0.5)) : 1.0;
+}
+installTimeline({ duration: DURATION, update, render: stage.render });
+</script>
+</body>
+</html>
