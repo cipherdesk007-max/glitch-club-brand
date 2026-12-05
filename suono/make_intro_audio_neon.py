@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-Glitch Club intro - sound for "the neon sign switches on" (4.000 s, 48 kHz stereo 24-bit).
+Glitch Club intro - sound for "the neon sign switches on" (48 kHz stereo 24-bit).
+
+  python3 make_intro_audio_neon.py [out.wav]                                   4.000 s (120 frames)
+  GC_DUR=5.5 GC_FADE0=4.9333 python3 make_intro_audio_neon.py out.wav         5.500 s (165 frames, fade from frame 149)
+  ... GC_GLITCH_T=3.9667                                                       + the word "Glitch" stutters at frame 120
 
 Builds on make_intro_audio.py (same folder): keeps its riser, sub impact, synthwave chord, shimmer, reverb and
 mastering chain, and swaps the "letters slam down" ticks for neon ignitions:
@@ -21,6 +25,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import make_intro_audio as M
 
+DUR = float(os.environ.get("GC_DUR", M.DUR))                  # longer picture = longer hold after the hit
+if abs(DUR - M.DUR) > 1e-9:
+    M.DUR = DUR
+    M.N = int(round(M.SR * DUR))
+    M.T = np.arange(M.N) / M.SR
+    M.T_FADE_OUT = (float(os.environ.get("GC_FADE0", DUR - 0.40)), DUR)
+GLITCH_T = float(os.environ.get("GC_GLITCH_T", 0.0))          # 0 = no glitch
 SR, N, T, TWO_PI = M.SR, M.N, M.T, 2.0 * np.pi
 M.CEILING_DBTP = -1.8        # extra headroom: the AAC encode overshoots by about 0.4 dB
 
@@ -133,6 +144,25 @@ def neon_hum():
     return out
 
 
+def glitch_fx(t0):
+    """The word "Glitch" stutters: three chopped crackles (frames 0, 1, 3), one frame of nothing, then the tubes
+    catch again on frame 4 with a zap + tink + transformer thump. Panned over the left half, where the word is."""
+    out = np.zeros((N, 2))
+    for k, (df, dur, p, g, fam) in enumerate(((0, 0.030, -0.70, 1.00, 140.0), (1, 0.026, -0.15, 0.80, 190.0),
+                                              (3, 0.024, -0.45, 0.70, 240.0))):
+        x = zap(dur, M.rng_for(480 + k), f_am=fam, lo=1800.0, hi=10000.0, bits=4)
+        M.place(out, M.pan(x, p) * g, t0 + df / 30.0)
+    rng = M.rng_for(485)
+    n = int(0.30 * SR); t = np.arange(n) / SR
+    x = np.zeros(n)
+    z = zap(0.040, rng, f_am=100.0); x[:len(z)] += 0.85 * z
+    for name, a in (("E6", 0.50), ("B6", 0.30)):
+        tk = tink(M.NOTE[name], rng, 0.20); x[:len(tk)] += a * tk
+    x += 0.40 * np.sin(TWO_PI * 92.0 * t) * np.exp(-t / 0.034)
+    M.place(out, M.pan(M.edge_fade(x, a_ms=0.3, r_ms=25.0), -0.40) * 1.15, t0 + 4 / 30.0)
+    return out
+
+
 def build():
     s = {}
     s["bed"] = M.set_rms(M.ocean_bed(), -43.0, 0.5, 1.2)
@@ -157,6 +187,13 @@ def build():
         s[k] = s[k] * duck[:, None]
     send = (0.55 * s["chord"] + 1.3 * s["shimmer"] + 0.30 * s["ticks"] + 0.9 * s["shine"] + 0.30 * s["wash"]
             + 0.18 * s["riser_tone"] + 0.5 * s["pre"] + 0.15 * s["surge"])
+    if GLITCH_T > 0.0:
+        s["glitch"] = M.set_peak(glitch_fx(GLITCH_T), -11.0)
+        # the sign loses power for a moment: hum and pad dip while the word is dark (frames 0-3), back on the catch
+        dip = 1.0 - 0.55 * M.ramp(T, GLITCH_T, GLITCH_T + 0.012) * (1.0 - M.ramp(T, GLITCH_T + 4 / 30.0 - 0.006, GLITCH_T + 4 / 30.0 + 0.010))
+        for k in ("hum", "chord", "shimmer"):
+            s[k] = s[k] * dip[:, None]
+        send = send + 0.35 * s["glitch"]
     s["reverb"] = M.reverb(send, M.reverb_ir()) * M.db(-13.5)
     mix = np.zeros((N, 2))
     for v in s.values():

@@ -5,7 +5,9 @@ The master render saved one linear EXR per light group (out/passes/Sky_0001.exr,
 Light is additive, so every frame of the intro is  Sky + Arch*a(t) + sum(L_i * f_i(t)),  with a slow 2D push-in,
 a little lens dispersion on every "tick" and the same bloom / AgX view transform as the stills. No 3D render needed.
 
-  Blender -b -P gc_mix.py -- --pct 100 --fstart 1 --fend 120
+  Blender -b -P gc_mix.py -- --pct 100                                  4.0 s (120 frames) -> out/intro2
+  Blender -b -P gc_mix.py -- --pct 100 --hold 45 --zoom1 0.945 --dir intro3   5.5 s: the lit sign holds 1.5 s longer
+  ... --glitch 1                                                          the word "Glitch" stutters once at 3.97 s
 """
 import argparse, math, os, sys
 import bpy
@@ -14,13 +16,20 @@ argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 ap = argparse.ArgumentParser()
 ap.add_argument("--pct", type=int, default=100)
 ap.add_argument("--fstart", type=int, default=1)
-ap.add_argument("--fend", type=int, default=120)
+ap.add_argument("--fend", type=int, default=0)             # 0 = last frame
 ap.add_argument("--fstep", type=int, default=1)
 ap.add_argument("--exposure", type=float, default=0.0)
 ap.add_argument("--zoom0", type=float, default=0.75)     # 0.75 = whole 2560x1440 master inside 1920x1080
 ap.add_argument("--zoom1", type=float, default=0.93)
+ap.add_argument("--hold", type=int, default=0)             # extra frames with the sign lit, before the fade-out
+ap.add_argument("--glitch", type=int, default=0)           # 1 = the word "Glitch" stutters once during the hold
+ap.add_argument("--dir", default="")                       # output folder inside out/
 args, _ = ap.parse_known_args(argv)
-FPS, NF = 30, 120
+FPS = 30
+NF = 120 + max(0, args.hold)
+FADE0 = NF - (12 if args.hold <= 0 else 16)                # first frame of the fade to black
+if args.fend <= 0:
+    args.fend = NF
 here = os.path.dirname(os.path.abspath(__file__))
 pdir = os.path.join(here, "out", "passes")
 
@@ -67,7 +76,20 @@ PRE = {(3, 20): 0.5, (3, 21): 0.1, (3, 22): 0.35, (7, 30): 0.45, (7, 31): 0.15, 
 SEQ = [1.8, 0.2, 1.35, 0.55, 1.15]
 
 
+GL = 120                                       # the glitch: frame 120 = 3.97 s, 7 frames, only the letters of "Glitch"
+GSEQ = [[0.20, 0.90, 0.10, 0.30, 0.80, 0.15],
+        [1.20, 0.10, 0.90, 0.05, 0.20, 1.10],
+        [0.04, 0.04, 0.04, 0.04, 0.04, 0.04],
+        [0.05, 0.60, 0.05, 1.30, 0.05, 0.40],
+        [1.45, 1.45, 1.45, 1.45, 1.45, 1.45],
+        [0.70, 0.70, 0.70, 0.70, 0.70, 0.70],
+        [1.15, 1.15, 1.15, 1.15, 1.15, 1.15]]
+GLITCH = bool(args.glitch) and NF >= GL + 20
+
+
 def letter_factor(i, f):
+    if GLITCH and i < 6 and 0 <= f - GL < len(GSEQ):
+        return GSEQ[f - GL][i]
     if f < IGN[i]:
         v = PRE.get((i, f), 0.0) + (0.04 if 38 <= f < IGN[i] and f % 2 == 0 else 0.0)
     else:
@@ -128,6 +150,8 @@ try:
         for kf in PRE:
             if kf[1] == f:
                 d = max(d, 0.05)
+        if GLITCH and 0 <= f - GL < len(GSEQ):
+            d = max(d, (0.09, 0.05, 0.11, 0.06, 0.10, 0.04, 0.025)[f - GL])
         key(disp, f, d)
     acc = ld.outputs[0]
 except Exception as e:
@@ -148,11 +172,11 @@ comp = ct.nodes.new("CompositorNodeComposite"); ct.links.new(glare.outputs[0], c
 # fade from black, a small exposure kick on the hit, fade to black
 vs = scene.view_settings
 for f, ex in ((1, -10.0), (11, args.exposure), (HIT - 1, args.exposure), (HIT, args.exposure + 0.35), (HIT + 8, args.exposure),
-              (108, args.exposure), (NF, -10.0)):
+              (FADE0, args.exposure), (NF, -10.0)):
     vs.exposure = ex; vs.keyframe_insert("exposure", frame=f)
 
 r.image_settings.file_format = "PNG"; r.image_settings.color_depth = "8"; r.image_settings.color_mode = "RGB"; r.image_settings.compression = 15
-fdir = os.path.join(here, "out", "intro2" if args.pct == 100 else "intro2_test")
+fdir = os.path.join(here, "out", args.dir or ("intro2" if args.pct == 100 else "intro2_test"))
 os.makedirs(fdir, exist_ok=True)
 r.filepath = os.path.join(fdir, "frame_")
 bpy.ops.render.render(animation=True)
